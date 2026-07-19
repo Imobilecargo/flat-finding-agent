@@ -1,0 +1,56 @@
+# flatfind configuration. Copy to ~/.flatfind/config.yaml and edit.
+# Secrets (API keys, tokens, passwords) go in ~/.flatfind/.env — never here.
+
+# Your saved searches. Do a normal search on the portal website with your
+# criteria, sort by NEWEST LISTED, and paste the URL from the address bar.
+searches:
+  - label: "Islington 1-2 bed"
+    url: "https://www.rightmove.co.uk/property-to-rent/find.html?locationIdentifier=REGION%5E93965&maxPrice=2500&minBedrooms=1&sortType=6"
+  # - label: "Zoopla Islington"
+  #   url: "https://www.zoopla.co.uk/to-rent/property/london/islington/?price_frequency=per_month&price_max=2500&beds_min=1&results_sort=newest_listings"
+  # - label: "OpenRent Islington"
+  #   url: "https://www.openrent.co.uk/properties-to-rent/islington?term=Islington&prices_max=2500&bedrooms_min=1"
+
+# Hard filters — applied in code before any LLM call. Cheap and strict.
+filters:
+  max_price_pcm: 2500
+  min_price_pcm: 1000        # filters scams and pricing errors
+  min_beds: 1
+  max_beds: 2
+  furnished: any             # furnished | unfurnished | any
+  available_within_days: 90  # skip listings available too far in the future
+  exclude_keywords:          # case-insensitive match on title/description
+    - "short let"
+    - "house share"
+
+# Commute filtering (optional — needs TRAVELTIME_APP_ID/API_KEY in .env).
+# One isochrone per destination is fetched and cached for a week; listings
+# outside the reachable area are filtered before scoring.
+commute:
+  destinations:
+    - name: "Office"
+      address: "1 Finsbury Avenue, London EC2M 2PF"   # or lat: / lng:
+      mode: public_transport
+      max_minutes: 35
+  tfl_precision: true   # exact TfL journey time on matches (needs TFL_APP_KEY)
+
+# LLM scoring and drafting (needs ANTHROPIC_API_KEY in .env).
+llm:
+  filter_model: claude-haiku-4-5   # scores every surviving listing (cheap)
+  draft_model: claude-sonnet-5     # drafts enquiries for strong matches only
+  notify_min_score: 6              # 0-10; alert me at or above this
+  draft_min_score: 8               # 0-10; draft outreach at or above this
+
+# Outreach drafting. Drafts are ALWAYS approved by you in Telegram before
+# sending; nothing goes out automatically.
+outreach:
+  enabled: true
+  your_name: "Your Name"
+  # Honest facts the draft may use — employment, household, move date, etc.
+  about_you: >
+    Professional couple, both in stable full-time employment, no pets,
+    non-smokers, looking to move within the next two months. Available to
+    view weekday evenings or weekends.
+
+schedule:
+  poll_minutes: 10   # per-search poll interval (jitter is added automatically)

@@ -1,0 +1,126 @@
+# Flat-finding Agent
+
+A local background agent that hunts for your next flat so you don't have to keep 14 tabs open.
+
+It polls your saved searches on UK rental portals (Rightmove, Zoopla, OpenRent) every few
+minutes, filters new listings against your budget, commute, and preferences, pings you on
+Telegram with the good ones — and drafts a personalised enquiry to the letting agent that
+you approve or reject with one tap. Nothing is ever sent without your explicit approval.
+
+```
+portals ──poll──▶ dedupe ──▶ enrich ──▶ filter ──▶ score (LLM) ──▶ Telegram alert
+                (SQLite)                 │                              │
+                                  commute check                  draft enquiry
+                                  (isochrone)                          │
+                                                        ✅ approve → sent from YOUR mailbox
+```
+
+## Why it exists
+
+In hot rental markets, speed wins: agent-side data shows the first enquirer gets the
+viewing most of the time, and popular listings cap out on enquiries within days. This
+agent watches the portals continuously, reacts in minutes, and has a personalised,
+factual enquiry ready before you've seen the listing — while keeping a human (you)
+on the send button.
+
+## What it needs
+
+- **Python 3.10+** on macOS or Windows (Linux works too)
+- **A Telegram bot token** (free, 2 minutes: talk to [@BotFather](https://t.me/botfather))
+- **An Anthropic API key** for listing scoring and enquiry drafting
+  (a few pounds/month at default settings; optional — without it you get rule-based filtering only)
+- Optional: **TravelTime API key** (free tier) for commute filtering,
+  **TfL key** (free) for precise London journey times,
+  **SMTP app password** for sending approved enquiries from your own mailbox,
+  a **dedicated alerts mailbox** if you want the email-alert backup channel
+
+## Install
+
+With [uv](https://docs.astral.sh/uv/) (recommended — installs Python for you if needed):
+
+```sh
+# macOS
+curl -LsSf https://astral.sh/uv/install.sh | sh
+uv tool install flatfind
+
+# Windows (PowerShell)
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+uv tool install flatfind
+```
+
+Or from a clone: `pip install .`
+
+## Setup
+
+```sh
+flatfind init      # creates ~/.flatfind with example config, profile, and .env
+```
+
+Then edit three files in `~/.flatfind/`:
+
+1. **`config.yaml`** — paste your portal search URLs (do a normal search on the portal,
+   sorted by newest, copy the address bar), set hard filters and commute destinations.
+2. **`profile.md`** — describe what you want in plain English. The scoring model reads
+   this. Be opinionated: "no basement flats", "must have space for a desk", "period
+   conversion > new build".
+3. **`.env`** — your keys (Telegram, Anthropic, and any optional ones).
+
+Check everything is wired up, then run:
+
+```sh
+flatfind doctor    # verifies config, keys, portal reachability, Telegram
+flatfind run       # the agent loop (leave it running)
+flatfind run --once  # single cycle, for cron/Task Scheduler/GitHub Actions
+```
+
+## How outreach works (draft + approve)
+
+When a listing scores above your `draft_min_score`, the agent:
+
+1. Looks up the letting agency's real email address (cached after first discovery).
+2. Drafts a short, factual enquiry referencing the actual listing — availability,
+   your situation, a viewing request. No invented facts: it only uses what you put
+   in `config.yaml` (`outreach.about_you`) and the listing itself.
+3. Sends the draft to your Telegram with **✅ Send / ✏️ Edit / ⏭ Skip** buttons.
+4. Only on ✅ does it send — from **your** mailbox via SMTP, so replies come to you
+   and the email carries your name, not a bot's.
+
+If no agency email can be found, you get the draft plus a deep link to the portal's
+enquiry form to paste it into — still faster than typing.
+
+## Honest notes on ToS and data
+
+- The portals' terms prohibit automated access; there is no public listings API.
+  This tool keeps its footprint deliberately small and human-like — it re-requests
+  only the search pages *you* configured, at gentle jittered intervals, plus one
+  detail-page fetch per genuinely new listing. No crawling, no republishing, no
+  bulk collection. Run it for yourself; don't run it as a service for others.
+- The optional email-alert channel (reading the portals' own alert emails from a
+  dedicated mailbox **you** registered) is the most ToS-friendly source and doubles
+  as a canary: if a portal redesign breaks a parser, the emails keep arriving and
+  the agent warns you instead of going silently blind.
+- Outreach is a genuine tenant enquiry about an advertised property — not marketing —
+  and is only ever sent with your per-message approval, from your own address.
+  Discovered agency contact details stay in your local SQLite database.
+- Nothing leaves your machine except: portal page requests, your Anthropic API calls,
+  Telegram messages to you, and enquiries you approved.
+
+## Development
+
+```sh
+git clone https://github.com/Imobilecargo/flat-finding-agent
+cd flat-finding-agent
+python -m venv .venv && . .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
+pytest
+```
+
+Portal adapters live in `src/flatfind/portals/`, each parsing the JSON payload the
+portal's own pages embed (not CSS selectors — that's what kills scrapers). Tests run
+against real captured pages in `tests/fixtures/`. When a portal changes its markup,
+the adapter raises `ParseError` and saves the offending page to `~/.flatfind/artifacts/`
+— PRs with a fresh fixture + fix are very welcome.
+
+## License
+
+MIT
