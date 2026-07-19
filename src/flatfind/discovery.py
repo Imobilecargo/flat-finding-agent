@@ -91,8 +91,12 @@ class EmailDiscovery:
     def enabled(self) -> bool:
         return bool(self.cfg.secrets.firecrawl_api_key or self.cfg.secrets.serpapi_api_key)
 
-    def _search(self, query: str) -> list[str]:
-        """Return candidate result URLs from whichever provider is configured."""
+    def _search(self, query: str) -> list[str] | None:
+        """Candidate result URLs from whichever provider is configured.
+        Returns None when every configured provider FAILED (vs. [] for a
+        successful search with no results) — callers must not negative-cache
+        a transient API failure. Logs exception type names only: requests
+        errors embed the URL, which can carry the API key."""
         if self.cfg.secrets.firecrawl_api_key:
             try:
                 resp = requests.post(
@@ -105,7 +109,7 @@ class EmailDiscovery:
                 items = data.get("data") or []
                 return [i.get("url") for i in items if isinstance(i, dict) and i.get("url")]
             except (requests.RequestException, ValueError) as e:
-                log.warning("Firecrawl search failed: %s", e)
+                log.warning("Firecrawl search failed: %s", type(e).__name__)
         if self.cfg.secrets.serpapi_api_key:
             try:
                 resp = requests.get(
@@ -117,28 +121,36 @@ class EmailDiscovery:
                 organic = resp.json().get("organic_results") or []
                 return [r.get("link") for r in organic if r.get("link")]
             except (requests.RequestException, ValueError) as e:
-                log.warning("SerpAPI search failed: %s", e)
-        return []
+                log.warning("SerpAPI search failed: %s", type(e).__name__)
+        return None
 
     def discover(self, listing: Listing) -> tuple[str | None, str | None]:
         """Returns (email, source_url). Cached per branch."""
         branch = listing.agent_branch or listing.agent_name or listing.landlord_name
         if not branch:
             return None, None
-        branch_key = f"{listing.portal}:{branch.lower().strip()}"
+        # Branch names come from scraped pages — flatten whitespace and cap
+        # length before they drive a web-search query.
+        branch = re.sub(r"\s+", " ", branch).strip()[:80]
+        if not branch:
+            return None, None
+        branch_key = f"{listing.portal}:{branch.lower()}"
         cached = self.store.get_agency_email(branch_key)
         if cached is not None:
             return (cached or None), None  # empty string = cached "not found"
         if not self.enabled:
             return None, None
 
-        email, source = self._discover_uncached(branch)
-        self.store.save_agency_email(branch_key, branch, email or "", source)
+        email, source, search_worked = self._discover_uncached(branch)
+        if search_worked:  # never cache a transient search-API failure
+            self.store.save_agency_email(branch_key, branch, email or "", source)
         return email, source
 
-    def _discover_uncached(self, branch: str) -> tuple[str | None, str | None]:
+    def _discover_uncached(self, branch: str) -> tuple[str | None, str | None, bool]:
         query = f"{branch} letting agent contact"
         urls = self._search(query)
+        if urls is None:
+            return None, None, False
         candidates = []
         for url in urls:
             domain = urlsplit(url).netloc.lower().removeprefix("www.")
@@ -157,6 +169,6 @@ class EmailDiscovery:
                 if emails:
                     emails.sort(key=lambda e: _rank_email(e, domain))
                     log.info("Discovered %s for %r via %s", emails[0], branch, base + path)
-                    return emails[0], base + path
+                    return emails[0], base + path, True
         log.info("No email discovered for %r", branch)
-        return None, None
+        return None, None, True

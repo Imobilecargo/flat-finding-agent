@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import logging
+import time
 
 import requests
 
@@ -12,6 +13,9 @@ from .models import Listing
 log = logging.getLogger("flatfind.notify")
 
 API = "https://api.telegram.org"
+
+# Telegram allows ~1 msg/sec per chat; space sends so bursts don't 429.
+SEND_SPACING = 0.7
 
 
 class TelegramError(Exception):
@@ -22,10 +26,27 @@ class Telegram:
     def __init__(self, token: str, chat_id: str | None = None):
         self.token = token
         self.chat_id = chat_id
+        self._last_send = 0.0
+
+    def _redact(self, text: str) -> str:
+        return text.replace(self.token, "***") if self.token else text
 
     def api(self, method: str, timeout: int = 35, **params) -> dict:
-        resp = requests.post(f"{API}/bot{self.token}/{method}", json=params, timeout=timeout)
-        data = resp.json()
+        if method.startswith(("send", "edit")):
+            wait = SEND_SPACING - (time.monotonic() - self._last_send)
+            if wait > 0:
+                time.sleep(wait)
+            self._last_send = time.monotonic()
+        try:
+            resp = requests.post(
+                f"{API}/bot{self.token}/{method}", json=params, timeout=timeout
+            )
+            data = resp.json()
+        except (requests.RequestException, ValueError) as e:
+            # requests exceptions embed the URL (and thus the bot token) — redact.
+            raise TelegramError(
+                f"{method}: {type(e).__name__}: {self._redact(str(e))}"
+            ) from e
         if not data.get("ok"):
             raise TelegramError(f"{method}: {data.get('description', resp.status_code)}")
         return data["result"]

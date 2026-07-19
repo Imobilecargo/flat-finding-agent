@@ -198,3 +198,86 @@ def test_end_to_end_with_real_rightmove_fixture(tmp_path):
         if listing.price_pcm and listing.price_pcm > 2500:
             assert row["status"] == "filtered_out"
     store.close()
+
+
+def test_failed_alert_is_retried_next_cycle(tmp_path):
+    """Review fix: a Telegram outage must not silently swallow a matching flat."""
+    from flatfind.notify import TelegramError
+
+    cfg = make_cfg(tmp_path)
+    store = Store(cfg.db_path)
+
+    class FlakyTelegram(StubTelegram):
+        def __init__(self):
+            super().__init__()
+            self.fail = True
+
+        def send_listing_alert(self, listing):
+            if self.fail:
+                raise TelegramError("sendMessage: ConnectionError")
+            return super().send_listing_alert(listing)
+
+    telegram = FlakyTelegram()
+    pipeline = Pipeline(cfg, store, session=None, telegram=telegram)
+    adapter = StubAdapter([])
+
+    pipeline._process_new(card("7"), adapter)
+    assert store.recent_listings(1)[0]["status"] == "notify_failed"
+    assert not [s for s in telegram.sent if s[0] == "alert"]
+
+    # network back: the retry pass at cycle start delivers and flips the status
+    telegram.fail = False
+    pipeline._retry_undelivered()
+    assert ("alert", "stub:7") in telegram.sent
+    assert store.recent_listings(1)[0]["status"] == "notified"
+    store.close()
+
+
+def test_undelivered_draft_card_is_resent(tmp_path):
+    """Review fix: a draft whose approval card never reached Telegram is re-sent."""
+    cfg = make_cfg(tmp_path)
+    store = Store(cfg.db_path)
+    listing = card("8")
+    store.upsert_listing(listing, status="drafted")
+    draft_id = store.create_draft(listing.uid, "a@b.com", "Subj", "Body")  # tg_message_id NULL
+
+    telegram = StubTelegram()
+    pipeline = Pipeline(cfg, store, session=None, telegram=telegram)
+    pipeline._retry_undelivered()
+    assert ("draft", draft_id) in telegram.sent
+    assert store.get_draft(draft_id)["tg_message_id"] is not None
+    # a second pass must not re-send it again
+    pipeline._retry_undelivered()
+    assert len([s for s in telegram.sent if s[0] == "draft"]) == 1
+    store.close()
+
+
+def test_email_sourced_zoopla_listing_is_not_a_canary_warning(tmp_path):
+    """Review fix: Zoopla arriving by email is the normal channel, not adapter rot."""
+    import flatfind.pipeline as pmod
+
+    cfg = make_cfg(tmp_path)
+    store = Store(cfg.db_path)
+    telegram = StubTelegram()
+    pipeline = Pipeline(cfg, store, session=None, telegram=telegram)
+
+    class EmailOnlyAdapter(StubAdapter):
+        name = "zooplaish"
+        pollable = False
+
+    adapter = EmailOnlyAdapter([])
+    orig_poll, orig_adapter = pmod.poll_alert_mailbox, pmod.adapter_for_url
+    pmod.poll_alert_mailbox = lambda cfg_, store_: (
+        [("zooplaish", "42", "https://z/42")], None,
+    )
+    pmod.adapter_for_url = lambda url: adapter
+    try:
+        count = pipeline._check_alert_mailbox()
+    finally:
+        pmod.poll_alert_mailbox, pmod.adapter_for_url = orig_poll, orig_adapter
+
+    assert count == 1
+    warnings = [s for s in telegram.sent if s[0] == "text"]
+    assert warnings == []  # no false "adapter may be missing results"
+    assert ("alert", "zooplaish:42") in telegram.sent
+    store.close()

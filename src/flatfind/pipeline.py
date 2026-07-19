@@ -43,11 +43,33 @@ class Pipeline:
     def run_cycle(self) -> int:
         """One full poll of every search + the alert-mailbox canary.
         Returns the number of new listings processed."""
+        self._retry_undelivered()
         processed = 0
         for search in self.cfg.searches:
             processed += self._poll_search(search.url, search.label)
         processed += self._check_alert_mailbox()
         return processed
+
+    def _retry_undelivered(self) -> None:
+        """Re-attempt Telegram deliveries that failed in earlier cycles."""
+        if not self.telegram:
+            return
+        for row in self.store.listings_with_status("notify_failed"):
+            listing = Listing.from_json(row["data"])
+            log.info("Retrying alert for %s", listing.uid)
+            self._notify_and_draft(listing)
+        for row in self.store.undelivered_drafts():
+            listing = self.store.get_listing(row["listing_uid"])
+            if listing is None:
+                continue
+            try:
+                msg = self.telegram.send_draft_approval(
+                    row["id"], listing, row["subject"], row["body"], row["to_email"]
+                )
+                self.store.update_draft(row["id"], tg_message_id=msg.get("message_id"))
+                log.info("Re-sent draft card #%d", row["id"])
+            except TelegramError as e:
+                log.error("Draft card re-send failed (will retry next cycle): %s", e)
 
     def _poll_search(self, url: str, label: str) -> int:
         try:
@@ -77,7 +99,10 @@ class Pipeline:
         fresh = [c for c in cards if c.uid in new_uids]
         # Cards arrive newest-first; process oldest-first so alerts read chronologically.
         for card in reversed(fresh):
-            self._process_new(card, adapter)
+            try:
+                self._process_new(card, adapter)
+            except Exception:  # noqa: BLE001 — one bad listing must not kill the cycle
+                log.exception("Processing %s failed; continuing", card.uid)
         if fresh:
             log.info("%s: %d new listing(s)", label or adapter.name, len(fresh))
         return len(fresh)
@@ -123,14 +148,22 @@ class Pipeline:
                 self.store.log("scored_below_threshold", listing.uid, listing.score_reasons)
                 return
 
-        self.store.upsert_listing(listing, status="notified")
-        self.store.log("notified", listing.uid)
+        self._notify_and_draft(listing)
+
+    def _notify_and_draft(self, listing: Listing) -> None:
+        """Deliver the alert, THEN commit 'notified' — a failed delivery is stored
+        as 'notify_failed' and retried at the start of every cycle, so a wifi blip
+        or Telegram outage never silently swallows a matching flat."""
         if self.telegram:
             try:
                 self.telegram.send_listing_alert(listing)
             except TelegramError as e:
-                log.error("Telegram alert failed: %s", e)
-
+                log.error("Telegram alert failed (will retry next cycle): %s", e)
+                self.store.upsert_listing(listing, status="notify_failed")
+                self.store.log("notify_failed", listing.uid, str(e))
+                return
+        self.store.upsert_listing(listing, status="notified")
+        self.store.log("notified", listing.uid)
         if self._should_draft(listing):
             self._draft_outreach(listing)
 
@@ -160,26 +193,36 @@ class Pipeline:
     # -- canary -----------------------------------------------------------
 
     def _check_alert_mailbox(self) -> int:
-        found = poll_alert_mailbox(self.cfg)
+        found, ack = poll_alert_mailbox(self.cfg, self.store)
         processed = 0
         for portal, pid, url in found:
             uid = f"{portal}:{pid}"
             if self.store.is_seen(uid):
                 continue
-            # The poller SHOULD have seen it first — treat as both a listing and a warning.
-            self.store.log("canary_miss", uid)
-            self._warn_once(
-                f"canary:{portal}",
-                f"🕊 Heads-up: the {portal} email alert had a listing polling never saw"
-                f" ({url}). The {portal} adapter may be missing results.",
-            )
-            listing = Listing(portal=portal, pid=pid, url=url)
             try:
                 adapter = adapter_for_url(url)
+            except ValueError as e:
+                log.warning("Alert email for unsupported portal: %s", e)
+                continue
+            if adapter.pollable:
+                # A pollable portal's email beat the poller — that's the canary firing.
+                self.store.log("canary_miss", uid)
+                self._warn_once(
+                    f"canary:{portal}",
+                    f"🕊 Heads-up: the {portal} email alert had a listing polling never"
+                    f" saw ({url}). The {portal} adapter may be missing results.",
+                )
+            else:
+                # Email alerts ARE this portal's normal channel (e.g. Zoopla).
+                self.store.log("discovered", uid, {"via": "email"})
+            listing = Listing(portal=portal, pid=pid, url=url)
+            try:
                 self._process_new(listing, adapter)
                 processed += 1
-            except (ValueError, Exception) as e:  # noqa: BLE001 - canary must not kill the loop
-                log.warning("Canary listing %s failed: %s", uid, e)
+            except Exception as e:  # noqa: BLE001 — canary must not kill the loop
+                log.warning("Email-sourced listing %s failed: %s", uid, e)
+        if ack:
+            ack()  # advance the mailbox ledger only after processing
         return processed
 
     # -- helpers ----------------------------------------------------------

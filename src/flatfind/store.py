@@ -52,8 +52,11 @@ CREATE TABLE IF NOT EXISTS kv (
 );
 """
 
-# Listing lifecycle: new -> filtered_out | notified -> drafted -> sent | skipped
-VALID_STATUSES = {"new", "filtered_out", "notified", "drafted", "sent", "skipped"}
+# Listing lifecycle:
+#   new -> filtered_out | notify_failed -> notified -> drafted -> sent | skipped
+VALID_STATUSES = {
+    "new", "filtered_out", "notify_failed", "notified", "drafted", "sent", "skipped",
+}
 
 
 class Store:
@@ -62,6 +65,10 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path)
         self.db.row_factory = sqlite3.Row
+        # WAL + busy timeout: tolerate brief locks (AV scanners on Windows,
+        # a concurrent `flatfind status`) instead of raising immediately.
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA busy_timeout=5000")
         self.db.executescript(SCHEMA)
         self.db.commit()
 
@@ -161,6 +168,18 @@ class Store:
     def pending_drafts(self) -> list[sqlite3.Row]:
         return self.db.execute(
             "SELECT * FROM drafts WHERE status = 'pending' ORDER BY created_at"
+        ).fetchall()
+
+    def undelivered_drafts(self) -> list[sqlite3.Row]:
+        """Pending drafts whose Telegram approval card never got delivered."""
+        return self.db.execute(
+            "SELECT * FROM drafts WHERE status = 'pending' AND tg_message_id IS NULL"
+            " ORDER BY created_at"
+        ).fetchall()
+
+    def listings_with_status(self, status: str) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "SELECT uid, data FROM listings WHERE status = ? ORDER BY first_seen", (status,)
         ).fetchall()
 
     # -- agency emails ----------------------------------------------------

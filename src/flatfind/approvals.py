@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import html
 import logging
+import time
 
 from .config import Config
 from .notify import Telegram, TelegramError
@@ -28,6 +29,8 @@ def process_updates(cfg: Config, store: Store, telegram: Telegram, timeout: int 
         updates = telegram.get_updates(int(offset) if offset else None, timeout=timeout)
     except (TelegramError, ValueError, OSError) as e:
         log.warning("getUpdates failed: %s", e)
+        # Fast-failing getUpdates would otherwise busy-spin the loop at 100% CPU.
+        time.sleep(min(5, max(1, timeout)))
         return
     for update in updates:
         try:
@@ -63,6 +66,11 @@ def _handle_callback(cfg: Config, store: Store, telegram: Telegram, cq: dict) ->
     if draft is None:
         telegram.answer_callback(cq["id"], "Draft not found.")
         return
+    if draft["status"] == "sending":
+        telegram.answer_callback(
+            cq["id"], "A send was interrupted — check your mailbox's Sent folder first."
+        )
+        return
     if draft["status"] not in ("pending", "editing"):
         telegram.answer_callback(cq["id"], f"Already {draft['status']}.")
         return
@@ -86,15 +94,20 @@ def _handle_callback(cfg: Config, store: Store, telegram: Telegram, cq: dict) ->
 
 
 def _handle_send(cfg: Config, store: Store, telegram: Telegram, cq: dict, draft) -> None:
-    import time
-
     listing = store.get_listing(draft["listing_uid"])
     if draft["to_email"] and smtp_configured(cfg):
+        # 'sending' is committed BEFORE the SMTP call: if we crash mid-send, a
+        # replayed button tap must not silently email the agency twice.
+        store.update_draft(draft["id"], status="sending")
         try:
             send_email(cfg, draft["to_email"], draft["subject"], draft["body"])
         except SendError as e:
+            store.update_draft(draft["id"], status="pending")  # safe: nothing left our machine
             telegram.answer_callback(cq["id"], "Send failed!")
-            telegram.send_text(f"❌ Could not send draft #{draft['id']}: {html.escape(str(e))}")
+            telegram.send_text(
+                f"❌ Could not send draft #{draft['id']}: {html.escape(str(e))}\n"
+                "The draft card's buttons still work — fix SMTP and tap Send again."
+            )
             return
         store.update_draft(draft["id"], status="sent", sent_at=time.time())
         store.set_status(draft["listing_uid"], "sent")
@@ -102,25 +115,31 @@ def _handle_send(cfg: Config, store: Store, telegram: Telegram, cq: dict, draft)
         telegram.answer_callback(cq["id"], "Sent ✅")
         _finalize_card(telegram, draft, f"✅ <b>Sent</b> to {html.escape(draft['to_email'])}")
     else:
-        # No email or no SMTP — hand the user everything for a 20-second manual send.
-        store.update_draft(draft["id"], status="manual")
-        store.set_status(draft["listing_uid"], "sent")
-        store.log("manual_send", draft["listing_uid"], {"draft_id": draft["id"]})
+        # No email or no SMTP — hand the user everything for a 20-second manual
+        # send. Deliver the copy-paste text FIRST; only then close the draft.
         reason = (
             "no agency email was found"
             if not draft["to_email"]
             else "SMTP isn't configured"
         )
         enquiry_url = listing.url if listing else ""
+        try:
+            telegram.send_text(
+                f"📋 Approved, but {reason} — send it yourself:\n"
+                f"1. Open the listing: {html.escape(enquiry_url)}\n"
+                "2. Hit the portal's <i>Email agent</i> button\n"
+                "3. Paste:\n\n"
+                f"<b>Subject:</b> {html.escape(draft['subject'])}\n\n"
+                f"<code>{html.escape(draft['body'])}</code>"
+            )
+        except TelegramError as e:
+            log.error("Copy-paste delivery failed: %s", e)
+            telegram.answer_callback(cq["id"], "Failed — tap Send again.")
+            return  # draft stays pending; the button remains usable
+        store.update_draft(draft["id"], status="manual")
+        store.set_status(draft["listing_uid"], "sent")
+        store.log("manual_send", draft["listing_uid"], {"draft_id": draft["id"]})
         telegram.answer_callback(cq["id"], "Copy-paste ready.")
-        telegram.send_text(
-            f"📋 Approved, but {reason} — send it yourself:\n"
-            f"1. Open the listing: {html.escape(enquiry_url)}\n"
-            "2. Hit the portal's <i>Email agent</i> button\n"
-            "3. Paste:\n\n"
-            f"<b>Subject:</b> {html.escape(draft['subject'])}\n\n"
-            f"<code>{html.escape(draft['body'])}</code>"
-        )
         _finalize_card(telegram, draft, "📋 <b>Approved</b> (manual send)")
 
 
@@ -136,6 +155,13 @@ def _handle_message(cfg: Config, store: Store, telegram: Telegram, msg: dict) ->
         draft = store.get_draft(int(editing))
         store.set_kv("editing_draft", "")
         if draft and draft["status"] == "editing":
+            if text.startswith("/"):
+                # A command is never an email body — treat it as cancel.
+                store.update_draft(draft["id"], status="pending")
+                telegram.send_text(
+                    "✏️ Edit cancelled — the original draft card's buttons still work."
+                )
+                return
             store.update_draft(draft["id"], body=text, status="pending")
             listing = store.get_listing(draft["listing_uid"])
             if listing:

@@ -79,8 +79,14 @@ class CommuteChecker:
         mode = TT_MODES.get(dest.mode)
         if not mode:
             raise CommuteError(f"Unknown commute mode {dest.mode!r} ({', '.join(TT_MODES)})")
-        # Arrive by 09:00 next Monday — a representative commute.
-        now = datetime.now(timezone.utc)
+        # Arrive by 09:00 UK time next Monday — a representative commute.
+        try:
+            from zoneinfo import ZoneInfo
+
+            uk = ZoneInfo("Europe/London")
+        except (ImportError, KeyError):  # tz database missing (bare Windows Python)
+            uk = timezone.utc
+        now = datetime.now(uk)
         monday = now + timedelta(days=(7 - now.weekday()) % 7 or 7)
         arrival = monday.replace(hour=9, minute=0, second=0, microsecond=0)
         payload = {
@@ -108,6 +114,14 @@ class CommuteChecker:
             raise CommuteError(f"TravelTime API {resp.status_code}: {resp.text[:300]}")
         return resp.json()
 
+    def _read_cache(self, path) -> dict | None:
+        try:
+            return json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError) as e:
+            log.warning("Corrupt isochrone cache %s (%s) — discarding", path.name, e)
+            path.unlink(missing_ok=True)
+            return None
+
     def _isochrone(self, dest: CommuteDestination) -> dict | None:
         key = dest.name
         if key in self._isochrones:
@@ -115,8 +129,8 @@ class CommuteChecker:
         path = self._cache_path(dest)
         geo: dict | None = None
         if path.exists() and time.time() - path.stat().st_mtime < ISOCHRONE_TTL_DAYS * 86400:
-            geo = json.loads(path.read_text())
-        else:
+            geo = self._read_cache(path)
+        if geo is None:
             try:
                 geo = self._fetch_isochrone(dest)
                 path.write_text(json.dumps(geo))
@@ -124,7 +138,7 @@ class CommuteChecker:
             except (CommuteError, requests.RequestException) as e:
                 log.error("Isochrone fetch failed for %r: %s — commute filter skipped", dest.name, e)
                 if path.exists():  # stale cache beats no filter
-                    geo = json.loads(path.read_text())
+                    geo = self._read_cache(path)
         self._isochrones[key] = geo
         return geo
 
@@ -165,5 +179,6 @@ class CommuteChecker:
                 if journeys:
                     results[dest.name] = min(j["duration"] for j in journeys)
             except (requests.RequestException, CommuteError, KeyError, ValueError) as e:
-                log.warning("TfL journey lookup failed for %r: %s", dest.name, e)
+                # type name only — requests errors embed the URL, which carries app_key
+                log.warning("TfL journey lookup failed for %r: %s", dest.name, type(e).__name__)
         return results

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import random
+import sys
 import time
 
 from .approvals import process_updates
@@ -64,8 +65,15 @@ def run_loop(cfg: Config) -> None:
                 next_poll = started + interval + jitter
             if telegram:
                 # Long-poll caps at the time remaining before the next cycle.
-                timeout = max(1, min(25, int(next_poll - time.time())))
-                process_updates(cfg, store, telegram, timeout=timeout)
+                # Windows: KeyboardInterrupt can't break a blocking socket read,
+                # so cap lower there to keep Ctrl-C responsive.
+                cap = 10 if sys.platform == "win32" else 25
+                timeout = max(1, min(cap, int(next_poll - time.time())))
+                try:
+                    process_updates(cfg, store, telegram, timeout=timeout)
+                except Exception:  # noqa: BLE001 — the loop must survive anything
+                    log.exception("Telegram update processing failed; continuing")
+                    time.sleep(2)
             else:
                 time.sleep(min(30.0, max(1.0, next_poll - time.time())))
     except KeyboardInterrupt:

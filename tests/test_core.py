@@ -95,14 +95,18 @@ def test_hard_filter_let_agreed_and_keywords():
 
 
 def test_hard_filter_furnished_and_date():
+    from datetime import date, timedelta
+
     f = Filters(furnished="furnished", available_within_days=30)
-    ok, _ = hard_filter(make_listing(furnish_type="Furnished", available_date="2026-08-01"), f)
+    soon = (date.today() + timedelta(days=10)).isoformat()
+    far = (date.today() + timedelta(days=90)).isoformat()
+    ok, _ = hard_filter(make_listing(furnish_type="Furnished", available_date=soon), f)
     assert ok
     ok, _ = hard_filter(make_listing(furnish_type="Unfurnished"), f)
     assert not ok
     ok, _ = hard_filter(make_listing(furnish_type="Furnished or unfurnished"), f)
     assert ok  # flexible listings pass either preference
-    ok, reasons = hard_filter(make_listing(available_date="2027-06-01"), f)
+    ok, reasons = hard_filter(make_listing(available_date=far), f)
     assert not ok and "not available until" in reasons[0]
 
 

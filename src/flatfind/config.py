@@ -135,10 +135,14 @@ def load_config(home: Path | None = None) -> Config:
         raise ConfigError(
             f"No config found at {cfg_path}. Run `flatfind init` first."
         )
-    load_dotenv(home / ".env")
+    # utf-8-sig: tolerate the BOM that Notepad and friends prepend on Windows.
+    load_dotenv(home / ".env", encoding="utf-8-sig")
 
-    with open(cfg_path, encoding="utf-8") as f:
-        raw = yaml.safe_load(f) or {}
+    try:
+        with open(cfg_path, encoding="utf-8-sig") as f:
+            raw = yaml.safe_load(f) or {}
+    except (UnicodeDecodeError, yaml.YAMLError) as e:
+        raise ConfigError(f"Could not parse {cfg_path}: {e}")
 
     searches = [
         _build(Search, s, "searches") for s in raw.get("searches", [])
@@ -159,7 +163,11 @@ def load_config(home: Path | None = None) -> Config:
         raise ConfigError("filters.furnished must be furnished | unfurnished | any")
 
     profile_path = home / "profile.md"
-    profile_md = profile_path.read_text(encoding="utf-8") if profile_path.exists() else ""
+    profile_md = (
+        profile_path.read_text(encoding="utf-8-sig", errors="replace")
+        if profile_path.exists()
+        else ""
+    )
 
     def env(name: str) -> str | None:
         v = os.environ.get(name)

@@ -71,7 +71,7 @@ Check everything is wired up, then run:
 ```sh
 flatfind doctor    # verifies config, keys, portal reachability, Telegram
 flatfind run       # the agent loop (leave it running)
-flatfind run --once  # single cycle, for cron/Task Scheduler/GitHub Actions
+flatfind run --once  # single cycle, for cron/Task Scheduler
 ```
 
 ## Portals: what works how
@@ -93,8 +93,10 @@ and warns you that the adapter needs fixing — instead of going quietly blind.
 - **macOS**: a `launchd` LaunchAgent with `KeepAlive`, or just a terminal tab / `tmux`
 - **Windows**: Task Scheduler → "At log on" → `flatfind run` (or `flatfind run --once`
   every 10 minutes if you prefer scheduled single shots)
-- **Anywhere**: `flatfind run --once` from cron / any scheduler — state lives in SQLite,
-  so runs are idempotent
+- **Anywhere**: `flatfind run --once` from cron / any scheduler on a machine with a
+  persistent disk — state (dedup, drafts) lives in a local SQLite file, so repeated runs
+  are idempotent. Ephemeral runners like GitHub Actions won't work out of the box: the
+  state file would reset every run and re-alert everything.
 
 ## How outreach works (draft + approve)
 
@@ -124,9 +126,19 @@ enquiry form to paste it into — still faster than typing.
   the agent warns you instead of going silently blind.
 - Outreach is a genuine tenant enquiry about an advertised property — not marketing —
   and is only ever sent with your per-message approval, from your own address.
-  Discovered agency contact details stay in your local SQLite database.
-- Nothing leaves your machine except: portal page requests, your Anthropic API calls,
-  Telegram messages to you, and enquiries you approved.
+  Discovered agency contact details stay in your local SQLite database. The approval
+  card shows exactly which address the enquiry will go to — glance at it before
+  tapping ✅, since that address was discovered automatically from the web.
+- Use a **dedicated** alerts mailbox (not your personal inbox): the agent reads it
+  read-only, but anything that lands there claiming to be a portal alert will be
+  parsed, so keep its address private.
+- What talks to the network, in full: the portal pages you configured (+ one detail
+  fetch per new listing), the Anthropic API (listing facts + your profile, for scoring
+  and drafting), the Telegram Bot API (your alerts and buttons), and — only if you
+  configured them — your alerts mailbox via IMAP, your SMTP server for approved sends,
+  TravelTime/TfL/postcodes.io for commute lookups, and your chosen search provider
+  (Firecrawl or SerpAPI) plus agency websites for email discovery. Nothing else,
+  no telemetry.
 
 ## Development
 
@@ -138,8 +150,9 @@ pip install -e ".[dev]"
 pytest
 ```
 
-Portal adapters live in `src/flatfind/portals/`, each parsing the JSON payload the
-portal's own pages embed (not CSS selectors — that's what kills scrapers). Tests run
+Portal adapters live in `src/flatfind/portals/`, each preferring the structured data
+the portal's own pages embed (Rightmove: JSON payloads; Zoopla: JSON-LD; OpenRent:
+data arrays plus minimal markup parsing) over brittle CSS selectors. Tests run
 against real captured pages in `tests/fixtures/`. When a portal changes its markup,
 the adapter raises `ParseError` and saves the offending page to `~/.flatfind/artifacts/`
 — PRs with a fresh fixture + fix are very welcome.
