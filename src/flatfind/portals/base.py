@@ -21,6 +21,9 @@ class ParseError(Exception):
 
 class PortalAdapter(ABC):
     name: str = ""
+    #: False when the portal bot-blocks polite search polling; discovery then
+    #: happens via the portal's email alerts (the canary channel) instead.
+    pollable: bool = True
 
     @classmethod
     @abstractmethod

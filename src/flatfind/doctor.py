@@ -30,7 +30,12 @@ def run_doctor() -> int:
         label = search.label or search.url[:60]
         try:
             adapter = adapter_for_url(search.url)
-            _check(label, True, f"{adapter.name} adapter")
+            if adapter.pollable:
+                _check(label, True, f"{adapter.name} adapter")
+            else:
+                _check(label, None,
+                       f"{adapter.name} blocks polling — listings arrive via its"
+                       " email alerts to your alerts mailbox")
         except ValueError as e:
             ok = _check(label, False, str(e)) and ok
 
@@ -92,7 +97,7 @@ def run_doctor() -> int:
             adapter = adapter_for_url(search.url)
         except ValueError:
             continue
-        if adapter.name in tested:
+        if adapter.name in tested or not adapter.pollable:
             continue
         tested.add(adapter.name)
         try:

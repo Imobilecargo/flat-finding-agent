@@ -17,6 +17,13 @@ log = logging.getLogger("flatfind")
 
 
 def _setup_logging(verbose: bool) -> None:
+    if sys.platform == "win32":
+        # Emoji in output vs. legacy cp1252 consoles.
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, OSError):
+                pass
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.INFO,
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",

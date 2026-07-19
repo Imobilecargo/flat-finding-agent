@@ -55,6 +55,9 @@ class Pipeline:
         except ValueError as e:
             self._warn_once(f"config:{label or url}", f"⚠️ {e}")
             return 0
+        if not adapter.pollable:
+            log.debug("%s is email-alert-driven; skipping poll", adapter.name)
+            return 0
         try:
             cards = adapter.poll(url, self.session)
         except ParseError as e:

@@ -6,8 +6,9 @@
 searches:
   - label: "Islington 1-2 bed"
     url: "https://www.rightmove.co.uk/property-to-rent/find.html?locationIdentifier=REGION%5E93965&maxPrice=2500&minBedrooms=1&sortType=6"
-  # - label: "Zoopla Islington"
-  #   url: "https://www.zoopla.co.uk/to-rent/property/london/islington/?price_frequency=per_month&price_max=2500&beds_min=1&results_sort=newest_listings"
+  # Zoopla blocks polite polling — instead, create a Zoopla email alert for your
+  # search and point it at your alerts mailbox (ALERTS_IMAP_* in .env); listings
+  # then arrive through the email channel automatically.
   # - label: "OpenRent Islington"
   #   url: "https://www.openrent.co.uk/properties-to-rent/islington?term=Islington&prices_max=2500&bedrooms_min=1"
 

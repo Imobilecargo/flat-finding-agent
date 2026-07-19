@@ -3,7 +3,6 @@
 import gzip
 from pathlib import Path
 
-import pytest
 
 from flatfind.config import (
     Commute, Config, Filters, LLM, Outreach, Schedule, Search, Secrets,
