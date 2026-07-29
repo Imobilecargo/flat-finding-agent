@@ -3,13 +3,19 @@
 import gzip
 from pathlib import Path
 
-
 from flatfind.config import (
-    Commute, Config, Filters, LLM, Outreach, Schedule, Search, Secrets,
+    LLM,
+    Commute,
+    Config,
+    Filters,
+    Outreach,
+    Schedule,
+    Search,
+    Secrets,
 )
 from flatfind.models import Listing
 from flatfind.pipeline import Pipeline
-from flatfind.portals.base import PortalAdapter, ParseError
+from flatfind.portals.base import ParseError, PortalAdapter
 from flatfind.portals.rightmove import RightmoveAdapter
 from flatfind.store import Store
 

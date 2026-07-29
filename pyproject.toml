@@ -24,7 +24,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "ruff>=0.4"]
+dev = ["pytest>=8.0", "ruff>=0.15,<0.16"]
 
 [project.urls]
 Homepage = "https://github.com/Imobilecargo/flat-finding-agent"
@@ -47,3 +47,7 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 target-version = "py310"
+
+[tool.ruff.lint]
+# Pinned selection so lint results don't drift with ruff releases.
+select = ["E4", "E7", "E9", "F", "I"]
