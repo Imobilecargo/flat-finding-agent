@@ -31,7 +31,9 @@ class Telegram:
     def _redact(self, text: str) -> str:
         return text.replace(self.token, "***") if self.token else text
 
-    def api(self, method: str, timeout: int = 35, **params) -> dict:
+    def api(self, method: str, http_timeout: int = 35, **params) -> dict:
+        # NB: named http_timeout because **params carries Telegram API fields,
+        # and getUpdates has its own `timeout` long-poll parameter.
         if method.startswith(("send", "edit")):
             wait = SEND_SPACING - (time.monotonic() - self._last_send)
             if wait > 0:
@@ -39,7 +41,7 @@ class Telegram:
             self._last_send = time.monotonic()
         try:
             resp = requests.post(
-                f"{API}/bot{self.token}/{method}", json=params, timeout=timeout
+                f"{API}/bot{self.token}/{method}", json=params, timeout=http_timeout
             )
             data = resp.json()
         except (requests.RequestException, ValueError) as e:
@@ -56,7 +58,7 @@ class Telegram:
         params: dict = {"timeout": timeout, "allowed_updates": ["callback_query", "message"]}
         if offset is not None:
             params["offset"] = offset
-        return self.api("getUpdates", timeout=timeout + 10, **params)
+        return self.api("getUpdates", http_timeout=timeout + 10, **params)
 
     def send_text(self, text: str, reply_markup: dict | None = None,
                   chat_id: str | None = None) -> dict:

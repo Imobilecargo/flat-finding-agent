@@ -301,3 +301,26 @@ def test_card_level_rejection_skips_enrichment(tmp_path):
     assert adapter.enriched == []  # no fetch spent
     assert store.recent_listings(1)[0]["status"] == "filtered_out"
     store.close()
+
+
+def test_get_updates_no_kwarg_collision(monkeypatch):
+    """Regression: getUpdates passes `timeout` as a Telegram API param AND an
+    HTTP timeout — the two must not collide (TypeError in production)."""
+    import flatfind.notify as notify
+
+    captured = {}
+
+    def fake_post(url, json=None, timeout=None):
+        captured["json"], captured["timeout"] = json, timeout
+
+        class R:
+            def json(self):
+                return {"ok": True, "result": []}
+
+        return R()
+
+    monkeypatch.setattr(notify.requests, "post", fake_post)
+    tg = notify.Telegram("tok", "42")
+    assert tg.get_updates(offset=None, timeout=25) == []
+    assert captured["json"]["timeout"] == 25   # Telegram long-poll param
+    assert captured["timeout"] == 35           # HTTP timeout = long-poll + 10
