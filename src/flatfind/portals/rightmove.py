@@ -34,6 +34,20 @@ def _price_to_pcm(price: dict | None) -> int | None:
     return round(amount)
 
 
+def _feature_texts(raw) -> list[str]:
+    """Rightmove serves keyFeatures as plain strings on some searches and as
+    {order, description, htmlDescription} dicts on others — normalize both."""
+    out = []
+    for item in raw or []:
+        if isinstance(item, str) and item.strip():
+            out.append(item.strip())
+        elif isinstance(item, dict):
+            text = item.get("description") or item.get("htmlDescription")
+            if isinstance(text, str) and text.strip():
+                out.append(text.strip())
+    return out
+
+
 def _iso_date(value: str | None) -> str | None:
     """Normalize '2026-09-10T00:00:00Z' or '10/09/2026' to '2026-09-10'."""
     if not value:
@@ -103,7 +117,7 @@ class RightmoveAdapter(PortalAdapter):
             lat=location.get("latitude"),
             lng=location.get("longitude"),
             summary=card.get("summary"),
-            key_features=card.get("keyFeatures") or [],
+            key_features=_feature_texts(card.get("keyFeatures")),
             available_date=_iso_date(card.get("letAvailableDate")),
             agent_name=customer.get("brandTradingName"),
             agent_branch=customer.get("branchDisplayName"),
@@ -152,7 +166,7 @@ class RightmoveAdapter(PortalAdapter):
         listing.lat = location.get("latitude", listing.lat)
         listing.lng = location.get("longitude", listing.lng)
         listing.description = _strip_html(text.get("description") or "")
-        listing.key_features = pd.get("keyFeatures") or listing.key_features
+        listing.key_features = _feature_texts(pd.get("keyFeatures")) or listing.key_features
         listing.furnish_type = lettings.get("furnishType")
         listing.available_date = _iso_date(lettings.get("letAvailableDate")) or listing.available_date
         listing.deposit = lettings.get("deposit")

@@ -57,7 +57,7 @@ def hard_filter(listing: Listing, filters: Filters) -> tuple[bool, list[str]]:
                     listing.description,
                     listing.property_type,
                     listing.address,
-                    " ".join(listing.key_features),
+                    " ".join(str(f) for f in listing.key_features),
                 ],
             )
         ).lower()

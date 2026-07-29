@@ -85,3 +85,27 @@ def test_email_id_extraction():
         '<a href="https://www.rightmove.co.uk/properties/90922536">dupe</a>'
     )
     assert listing_ids_from_email_html(html) == ["90922536", "12345678"]
+
+
+def test_key_features_dict_shape_normalized():
+    """Regression: live searches can serve keyFeatures as dicts, not strings."""
+    from flatfind.portals.rightmove import _feature_texts
+
+    assert _feature_texts(None) == []
+    assert _feature_texts(["Balcony", " Bright "]) == ["Balcony", "Bright"]
+    assert _feature_texts(
+        [{"order": 1, "description": "Loft apartment", "htmlDescription": "x"},
+         {"order": 2, "htmlDescription": "Sunlight"},
+         {"order": 3}, "Garden", 42]
+    ) == ["Loft apartment", "Sunlight", "Garden"]
+
+
+def test_hard_filter_survives_dict_features():
+    from flatfind.config import Filters
+    from flatfind.filters import hard_filter
+    from flatfind.models import Listing
+
+    listing = Listing(portal="x", pid="1", url="u", price_pcm=1500, beds=1)
+    listing.key_features = [{"description": "weird upstream data"}]
+    ok, _ = hard_filter(listing, Filters(max_price_pcm=2000, exclude_keywords=["short let"]))
+    assert ok

@@ -177,7 +177,7 @@ def _listing_block(listing: Listing) -> str:
         )
         parts.append(f"Nearest stations: {stations}")
     if listing.key_features:
-        parts.append("Key features: " + " | ".join(listing.key_features[:12]))
+        parts.append("Key features: " + " | ".join(str(f) for f in listing.key_features[:12]))
     if listing.summary:
         parts.append(f"Summary: {listing.summary}")
     if listing.description:
