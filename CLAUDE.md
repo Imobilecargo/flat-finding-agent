@@ -40,6 +40,18 @@ scaffolds from `src/flatfind/examples/`).
   no key ⇒ rule-based fallback (notify all hard-filter survivors). Listing text framed
   as untrusted (prompt-injection = scam signal).
 
+## v0.2.0: Telegram natural-language control (2026-07-19)
+
+`chat.py`: free text to the bot is interpreted (Haiku, forced tool choice,
+`llm.interpret_command`) into set_filter / pause / resume / status /
+query_listings / add_profile_note / reply. Filter changes are OVERRIDES in
+SQLite kv (`override:<field>`) — config.yaml is never rewritten; applied by
+`apply_overrides()` at every cycle start and immediately on the live Config.
+Pause = kv `paused_until`, checked by scheduler (updates keep processing so
+/resume works). Profile notes append to profile.md under a marker heading.
+Slash commands (/status /pause /resume /reset /help) are deterministic, no key
+needed. Chat-ID gating happens upstream in approvals._authorized.
+
 ## Known caveats / next steps
 
 - **CI workflow not on GitHub**: `.github/workflows/ci.yml` exists locally but the gh

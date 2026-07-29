@@ -10,6 +10,7 @@ import sys
 import time
 
 from .approvals import process_updates
+from .chat import is_paused
 from .config import Config
 from .http import PoliteSession
 from .notify import Telegram
@@ -34,10 +35,13 @@ def run_once(cfg: Config) -> int:
     store, pipeline, telegram = build_runtime(cfg)
     try:
         if telegram:
-            process_updates(cfg, store, telegram, timeout=0)
+            process_updates(cfg, store, telegram, timeout=0, llm=pipeline.llm)
+        if is_paused(store):
+            log.info("Paused (via Telegram) — skipping this cycle.")
+            return 0
         count = pipeline.run_cycle()
         if telegram:
-            process_updates(cfg, store, telegram, timeout=0)
+            process_updates(cfg, store, telegram, timeout=0, llm=pipeline.llm)
         return count
     finally:
         store.close()
@@ -57,10 +61,13 @@ def run_loop(cfg: Config) -> None:
         while True:
             if time.time() >= next_poll:
                 started = time.time()
-                try:
-                    pipeline.run_cycle()
-                except Exception:  # noqa: BLE001 — the loop must survive anything
-                    log.exception("Cycle failed; continuing")
+                if is_paused(store):
+                    log.info("Paused (via Telegram) — skipping cycle")
+                else:
+                    try:
+                        pipeline.run_cycle()
+                    except Exception:  # noqa: BLE001 — the loop must survive anything
+                        log.exception("Cycle failed; continuing")
                 jitter = random.uniform(-0.1, 0.25) * interval
                 next_poll = started + interval + jitter
             if telegram:
@@ -70,7 +77,7 @@ def run_loop(cfg: Config) -> None:
                 cap = 10 if sys.platform == "win32" else 25
                 timeout = max(1, min(cap, int(next_poll - time.time())))
                 try:
-                    process_updates(cfg, store, telegram, timeout=timeout)
+                    process_updates(cfg, store, telegram, timeout=timeout, llm=pipeline.llm)
                 except Exception:  # noqa: BLE001 — the loop must survive anything
                     log.exception("Telegram update processing failed; continuing")
                     time.sleep(2)

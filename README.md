@@ -113,6 +113,26 @@ When a listing scores above your `draft_min_score`, the agent:
 If no agency email can be found, you get the draft plus a deep link to the portal's
 enquiry form to paste it into — still faster than typing.
 
+## Talking to it
+
+The Telegram bot understands plain English (routed through the small model), so you
+can steer the agent without touching your machine:
+
+- *"raise my max rent to £2,700"* / *"only 2-beds from now"* — adjusts filters.
+  These are stored as **overrides** in the local database; your `config.yaml` is
+  never rewritten, and `/reset` reverts to it.
+- *"anything good today?"* — the best-scored listings from the last 24 h.
+- *"note: I hate ground-floor flats"* — appends to `profile.md` so future scoring
+  knows immediately.
+- *"pause until tomorrow"* / *"ok start again"* — stops/starts portal polling
+  (buttons and chat keep working while paused).
+
+Deterministic slash commands work even without an Anthropic key:
+`/status`, `/pause 2h`, `/resume`, `/reset`, `/help`.
+
+Only the chat ID in your `.env` is ever answered — anyone else who finds the bot
+gets silence.
+
 ## Honest notes on ToS and data
 
 - The portals' terms prohibit automated access; there is no public listings API.

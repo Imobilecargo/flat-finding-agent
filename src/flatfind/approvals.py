@@ -22,7 +22,9 @@ from .store import Store
 log = logging.getLogger("flatfind.approvals")
 
 
-def process_updates(cfg: Config, store: Store, telegram: Telegram, timeout: int = 25) -> None:
+def process_updates(
+    cfg: Config, store: Store, telegram: Telegram, timeout: int = 25, llm=None
+) -> None:
     """One getUpdates long-poll; handles everything it returns. Never raises."""
     offset = store.get_kv("tg_offset")
     try:
@@ -34,17 +36,17 @@ def process_updates(cfg: Config, store: Store, telegram: Telegram, timeout: int 
         return
     for update in updates:
         try:
-            _handle_update(cfg, store, telegram, update)
+            _handle_update(cfg, store, telegram, update, llm)
         except Exception as e:  # noqa: BLE001 — one bad update must not stall the queue
             log.error("Update %s failed: %s", update.get("update_id"), e)
         store.set_kv("tg_offset", str(update["update_id"] + 1))
 
 
-def _handle_update(cfg: Config, store: Store, telegram: Telegram, update: dict) -> None:
+def _handle_update(cfg: Config, store: Store, telegram: Telegram, update: dict, llm=None) -> None:
     if "callback_query" in update:
         _handle_callback(cfg, store, telegram, update["callback_query"])
     elif "message" in update:
-        _handle_message(cfg, store, telegram, update["message"])
+        _handle_message(cfg, store, telegram, update["message"], llm)
 
 
 def _authorized(cfg: Config, chat_id) -> bool:
@@ -143,7 +145,9 @@ def _handle_send(cfg: Config, store: Store, telegram: Telegram, cq: dict, draft)
         _finalize_card(telegram, draft, "📋 <b>Approved</b> (manual send)")
 
 
-def _handle_message(cfg: Config, store: Store, telegram: Telegram, msg: dict) -> None:
+def _handle_message(
+    cfg: Config, store: Store, telegram: Telegram, msg: dict, llm=None
+) -> None:
     chat_id = (msg.get("chat") or {}).get("id")
     if not _authorized(cfg, chat_id):
         return
@@ -170,11 +174,10 @@ def _handle_message(cfg: Config, store: Store, telegram: Telegram, msg: dict) ->
                 )
                 store.update_draft(draft["id"], tg_message_id=sent.get("message_id"))
             return
-    if text.startswith("/"):
-        telegram.send_text(
-            "I post new matches automatically. Draft cards have Send/Edit/Skip"
-            " buttons — nothing is emailed without your ✅."
-        )
+    # Everything else — slash commands and plain English — goes to the chat router.
+    from .chat import handle_text
+
+    handle_text(cfg, store, telegram, text, llm)
 
 
 def _finalize_card(telegram: Telegram, draft, status_line: str) -> None:

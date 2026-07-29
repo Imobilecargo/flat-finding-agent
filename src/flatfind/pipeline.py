@@ -43,6 +43,11 @@ class Pipeline:
     def run_cycle(self) -> int:
         """One full poll of every search + the alert-mailbox canary.
         Returns the number of new listings processed."""
+        from .chat import apply_overrides
+
+        overrides = apply_overrides(self.cfg, self.store)
+        if overrides:
+            log.debug("Active chat overrides: %s", overrides)
         self._retry_undelivered()
         processed = 0
         for search in self.cfg.searches:
