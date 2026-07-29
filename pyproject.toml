@@ -1,6 +1,6 @@
 [project]
 name = "flatfind"
-version = "0.2.0"
+version = "0.2.1"
 description = "Flat-finding Agent: a local background agent that watches UK rental portals, filters listings against your profile, and drafts outreach you approve from Telegram."
 readme = "README.md"
 license = { file = "LICENSE" }

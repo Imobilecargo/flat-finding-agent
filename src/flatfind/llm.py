@@ -76,12 +76,26 @@ INTERPRET_TOOL = {
                     "reply",
                 ],
             },
-            "field": {
-                "type": "string",
-                "enum": ["max_price_pcm", "min_price_pcm", "min_beds", "max_beds"],
-                "description": "For set_filter.",
+            "changes": {
+                "type": "array",
+                "description": "For set_filter: every filter change the user asked for.",
+                "items": {
+                    "type": "object",
+                    "required": ["field", "value"],
+                    "properties": {
+                        "field": {
+                            "type": "string",
+                            "enum": [
+                                "max_price_pcm",
+                                "min_price_pcm",
+                                "min_beds",
+                                "max_beds",
+                            ],
+                        },
+                        "value": {"type": "integer"},
+                    },
+                },
             },
-            "value": {"type": "integer", "description": "For set_filter."},
             "hours": {"type": "number", "description": "For pause; e.g. 'until tomorrow' ≈ 18."},
             "count": {"type": "integer", "description": "For query_listings; default 5."},
             "min_score": {"type": "integer", "description": "For query_listings; optional."},
@@ -98,7 +112,8 @@ INTERPRET_TOOL = {
 INTERPRET_SYSTEM = """You route Telegram messages for "flatfind", a flat-hunting agent that
 polls UK rental portals, scores listings, and drafts enquiries the user approves.
 Map the user's message onto exactly one command:
-- Changing budget/bedroom filters -> set_filter (prices are monthly GBP; "2.7k" = 2700).
+- Changing budget/bedroom filters -> set_filter with a `changes` entry per adjustment
+  (prices are monthly GBP; "2.7k" = 2700; "only 2 beds" = min_beds 2 AND max_beds 2).
 - Going back to config-file values -> clear_overrides.
 - Stop/pause watching -> pause (estimate hours from phrases like "until Monday").
 - Start again -> resume. Asking what's happening / how it's going -> status.
@@ -237,7 +252,9 @@ class LLMClient:
         return self._forced_tool(self.cfg.llm.draft_model, system, messages, DRAFT_TOOL)
 
     def interpret_command(self, text: str, context: str) -> dict | None:
-        """Map a free-text Telegram message to a chat command. None on API failure."""
+        """Map a free-text Telegram message to a chat command. None on API failure.
+        Runs inside the single-threaded chat loop, so the call is tightly bounded
+        instead of using the SDK's generous default timeout/retries."""
         if not self.client:
             return None
         system = [
@@ -246,4 +263,20 @@ class LLMClient:
         messages = [
             {"role": "user", "content": f"CONTEXT: {context}\n\nUSER MESSAGE: {text[:1000]}"}
         ]
-        return self._forced_tool(self.cfg.llm.filter_model, system, messages, INTERPRET_TOOL)
+        bounded = self.client.with_options(timeout=20.0, max_retries=1)
+        try:
+            resp = bounded.messages.create(
+                model=self.cfg.llm.filter_model,
+                max_tokens=1024,
+                system=system,
+                messages=messages,
+                tools=[INTERPRET_TOOL],
+                tool_choice={"type": "tool", "name": INTERPRET_TOOL["name"]},
+            )
+        except anthropic.APIError as e:
+            log.error("Anthropic API error: %s", e)
+            return None
+        for block in resp.content:
+            if block.type == "tool_use":
+                return block.input
+        return None

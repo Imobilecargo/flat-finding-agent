@@ -10,7 +10,7 @@ import sys
 import time
 
 from .approvals import process_updates
-from .chat import is_paused
+from .chat import apply_overrides, is_paused
 from .config import Config
 from .http import PoliteSession
 from .notify import Telegram
@@ -22,6 +22,10 @@ log = logging.getLogger("flatfind.scheduler")
 
 def build_runtime(cfg: Config) -> tuple[Store, Pipeline, Telegram | None]:
     store = Store(cfg.db_path)
+    # Captures the config.yaml baseline and applies any stored chat overrides,
+    # so status/chat answers are truthful from the first message, not the
+    # first cycle.
+    apply_overrides(cfg, store)
     session = PoliteSession(artifacts_dir=cfg.artifacts_dir)
     telegram = None
     if cfg.secrets.telegram_bot_token and cfg.secrets.telegram_chat_id:

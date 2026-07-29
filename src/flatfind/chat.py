@@ -14,13 +14,14 @@ from __future__ import annotations
 import html
 import json
 import logging
+import os
 import re
 import time
 from datetime import datetime
 
 from .config import Config
 from .llm import LLMClient
-from .notify import Telegram
+from .notify import Telegram, TelegramError
 from .store import Store
 
 log = logging.getLogger("flatfind.chat")
@@ -48,35 +49,65 @@ HELP = (
 )
 
 DURATION_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*([hmd]?)$", re.I)
+HEADING_RE = re.compile(r"^#{1,6} ", re.M)
+
+
+def _int(value) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _float(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 # -- overrides ------------------------------------------------------------
 
 
+def _baseline(cfg: Config) -> dict[str, int | None]:
+    """The config.yaml values of the overridable fields, captured before any
+    chat mutation of this Config instance so /reset can restore them."""
+    snap = getattr(cfg, "_filters_baseline", None)
+    if snap is None:
+        snap = {f: getattr(cfg.filters, f) for f in OVERRIDABLE}
+        cfg._filters_baseline = snap
+    return snap
+
+
 def apply_overrides(cfg: Config, store: Store) -> dict[str, int]:
-    """Mutate cfg.filters from stored overrides; returns the active set."""
+    """Sync cfg.filters with stored overrides: overridden fields take the kv
+    value, un-overridden fields are restored to the config.yaml baseline (so
+    /reset genuinely reverts without a restart). Returns the active set."""
+    baseline = _baseline(cfg)
     active: dict[str, int] = {}
     for field in OVERRIDABLE:
         raw = store.get_kv(OVERRIDE_PREFIX + field)
-        if raw is None:
-            continue
-        try:
-            value = int(raw)
-        except ValueError:
-            continue
-        setattr(cfg.filters, field, value)
-        active[field] = value
+        value = _int(raw) if raw is not None else None
+        if value is None:
+            setattr(cfg.filters, field, baseline[field])
+        else:
+            setattr(cfg.filters, field, value)
+            active[field] = value
     return active
 
 
-def set_override(cfg: Config, store: Store, field: str, value: int) -> str:
+def set_override(cfg: Config, store: Store, field, value) -> str:
     if field not in OVERRIDABLE:
-        return f"I can't change {field} from chat."
+        return f"I can't change {html.escape(str(field))} from chat."
+    value = _int(value)
+    if value is None:
+        return "I couldn't read a number out of that — try e.g. \"max rent 2700\"."
     lo, hi = OVERRIDABLE[field]
     if not (lo <= value <= hi):
-        return f"{value} looks out of range for {field} ({lo}–{hi})."
-    store.set_kv(OVERRIDE_PREFIX + field, str(int(value)))
-    setattr(cfg.filters, field, int(value))
+        return f"{value} looks out of range for {field.replace('_', ' ')} ({lo}–{hi})."
+    _baseline(cfg)  # capture yaml values before the first mutation
+    store.set_kv(OVERRIDE_PREFIX + field, str(value))
+    setattr(cfg.filters, field, value)
     store.log("override_set", None, {field: value})
     pretty = f"£{value:,}" if "price" in field else str(value)
     return (
@@ -86,21 +117,28 @@ def set_override(cfg: Config, store: Store, field: str, value: int) -> str:
 
 
 def clear_overrides(cfg: Config, store: Store) -> str:
+    baseline = _baseline(cfg)
     cleared = []
     for field in OVERRIDABLE:
         if store.get_kv(OVERRIDE_PREFIX + field) is not None:
             store.set_kv(OVERRIDE_PREFIX + field, None)
             cleared.append(field)
+        setattr(cfg.filters, field, baseline[field])  # restore immediately
     if not cleared:
         return "No overrides were active — you're already on config.yaml values."
     store.log("overrides_cleared", None, {"fields": cleared})
     return (
         "Cleared: " + ", ".join(f.replace("_", " ") for f in cleared)
-        + ". Back to config.yaml values from the next cycle (restart picks them up exactly)."
+        + ". Back to config.yaml values."
     )
 
 
 # -- pause ----------------------------------------------------------------
+
+
+def _paused_until(store: Store) -> float | None:
+    until = _float(store.get_kv(PAUSE_KEY))
+    return until if until and until > time.time() else None
 
 
 def pause(store: Store, hours: float) -> str:
@@ -125,11 +163,7 @@ def resume(store: Store) -> str:
 
 
 def is_paused(store: Store) -> bool:
-    raw = store.get_kv(PAUSE_KEY)
-    try:
-        return bool(raw) and float(raw) > time.time()
-    except ValueError:
-        return False
+    return _paused_until(store) is not None
 
 
 # -- status / queries -----------------------------------------------------
@@ -137,9 +171,10 @@ def is_paused(store: Store) -> bool:
 
 def status_text(cfg: Config, store: Store) -> str:
     lines = []
-    if is_paused(store):
-        until = datetime.fromtimestamp(float(store.get_kv(PAUSE_KEY))).strftime("%a %H:%M")
-        lines.append(f"⏸ <b>Paused</b> until {until} (/resume to restart)")
+    until = _paused_until(store)
+    if until is not None:
+        stamp = datetime.fromtimestamp(until).strftime("%a %H:%M")
+        lines.append(f"⏸ <b>Paused</b> until {stamp} (/resume to restart)")
     else:
         lines.append(
             f"▶️ Watching {len(cfg.searches)} search(es),"
@@ -174,8 +209,12 @@ def best_listings_text(store: Store, count: int = 5, min_score: int | None = Non
     rows = [r for r in store.recent_listings(200) if r["first_seen"] >= day_ago]
     scored = []
     for r in rows:
-        data = json.loads(r["data"])
+        try:
+            data = json.loads(r["data"])
+        except (json.JSONDecodeError, TypeError):
+            continue
         score = data.get("score")
+        score = score if isinstance(score, int) and 0 <= score <= 10 else None
         if min_score is not None and (score is None or score < min_score):
             continue
         if r["status"] == "filtered_out":
@@ -187,30 +226,74 @@ def best_listings_text(store: Store, count: int = 5, min_score: int | None = Non
     lines = ["Best of the last 24h:"]
     for score, data in scored[: max(1, min(count, 10))]:
         badge = f"{score}/10" if score >= 0 else "unscored"
-        price = f"£{data['price_pcm']:,} pcm" if data.get("price_pcm") else "?"
+        price_pcm = _int(data.get("price_pcm"))
+        price = f"£{price_pcm:,} pcm" if price_pcm else "price ?"
+        beds = _int(data.get("beds"))
         lines.append(
-            f"• <b>{badge}</b> — {price}, {data.get('beds', '?')} bed,"
-            f" {html.escape(str(data.get('address') or ''))}\n  {html.escape(data['url'])}"
+            f"• <b>{badge}</b> — {price}, {beds if beds is not None else '?'} bed,"
+            f" {html.escape(str(data.get('address') or ''))}\n"
+            f"  {html.escape(str(data.get('url') or ''))}"
         )
     return "\n".join(lines)
 
 
 def add_profile_note(cfg: Config, note: str) -> str:
-    note = re.sub(r"\s+", " ", note).strip()[:300]
+    """Append a preference to profile.md without ever damaging user content:
+    the file is only rewritten when it round-trips strict UTF-8; otherwise the
+    note is appended in binary mode, leaving existing bytes untouched."""
+    note = re.sub(r"\s+", " ", str(note)).strip()[:300]
     if not note:
         return "That note came through empty — try again?"
     path = cfg.home / "profile.md"
-    existing = path.read_text(encoding="utf-8-sig", errors="replace") if path.exists() else ""
     stamp = datetime.now().strftime("%Y-%m-%d")
-    if PROFILE_MARKER not in existing:
-        existing = existing.rstrip() + f"\n\n{PROFILE_MARKER}\n"
-    updated = existing.rstrip() + f"\n- {note} <!-- {stamp} -->\n"
-    path.write_text(updated, encoding="utf-8")
+    entry = f"- {note} <!-- {stamp} -->"
+
+    raw = path.read_bytes() if path.exists() else b""
+    try:
+        existing = raw.decode("utf-8-sig")
+        decodable = True
+    except UnicodeDecodeError:
+        existing = raw.decode("utf-8-sig", errors="replace")
+        decodable = False
+
+    try:
+        if not decodable:
+            # Never write a lossy decode back — append raw bytes only.
+            suffix = ""
+            if PROFILE_MARKER not in existing:
+                suffix += f"\n\n{PROFILE_MARKER}\n"
+            suffix += f"{entry}\n"
+            with open(path, "ab") as f:
+                f.write(suffix.encode("utf-8"))
+            updated = existing.rstrip() + suffix
+        elif PROFILE_MARKER not in existing:
+            updated = existing.rstrip() + f"\n\n{PROFILE_MARKER}\n{entry}\n"
+            _atomic_write(path, updated)
+        else:
+            # Insert at the end of the marker's own section, not end-of-file,
+            # so a later user-added heading doesn't swallow the note.
+            section_start = existing.index(PROFILE_MARKER) + len(PROFILE_MARKER)
+            next_heading = HEADING_RE.search(existing, section_start)
+            insert_at = next_heading.start() if next_heading else len(existing)
+            head = existing[:insert_at].rstrip("\n")
+            tail = existing[insert_at:]
+            updated = head + f"\n{entry}\n" + ("\n" + tail if tail else "")
+            _atomic_write(path, updated)
+    except OSError as e:
+        log.error("profile.md write failed: %s", e)
+        return "I couldn't write to profile.md — the note was NOT saved."
+
     cfg.profile_md = updated
     return (
         f"Noted for future scoring: <i>{html.escape(note)}</i>\n"
         "(Appended to profile.md — edit the file to remove it.)"
     )
+
+
+def _atomic_write(path, text: str) -> None:
+    tmp = path.with_suffix(".md.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
 
 
 # -- routing --------------------------------------------------------------
@@ -224,6 +307,36 @@ def _parse_duration(arg: str, default_hours: float = 24.0) -> float:
     return value * {"m": 1 / 60, "h": 1.0, "d": 24.0}[unit]
 
 
+def _dispatch(cfg: Config, store: Store, cmd: dict) -> str:
+    action = cmd.get("command")
+    if action == "set_filter":
+        changes = cmd.get("changes")
+        if not isinstance(changes, list):
+            changes = [{"field": cmd.get("field"), "value": cmd.get("value")}]
+        replies = [
+            set_override(cfg, store, ch.get("field"), ch.get("value"))
+            for ch in changes[:4]
+            if isinstance(ch, dict)
+        ]
+        return "\n".join(replies) if replies else "I didn't quite get that. " + HELP
+    if action == "clear_overrides":
+        return clear_overrides(cfg, store)
+    if action == "pause":
+        return pause(store, _float(cmd.get("hours")) or 24.0)
+    if action == "resume":
+        return resume(store)
+    if action == "status":
+        return status_text(cfg, store)
+    if action == "query_listings":
+        min_score = _int(cmd.get("min_score"))
+        return best_listings_text(store, count=_int(cmd.get("count")) or 5, min_score=min_score)
+    if action == "add_profile_note" and cmd.get("note"):
+        return add_profile_note(cfg, cmd["note"])
+    if action == "reply" and cmd.get("text"):
+        return html.escape(str(cmd["text"])[:1500])
+    return "I didn't quite get that. " + HELP
+
+
 def handle_text(
     cfg: Config,
     store: Store,
@@ -231,70 +344,54 @@ def handle_text(
     text: str,
     llm: LLMClient | None = None,
 ) -> None:
-    """Route one authorized, non-edit-mode message and reply. Never raises
-    upstream expectations: TelegramErrors propagate to process_updates' guard."""
+    """Route one authorized, non-edit-mode message and reply."""
     lower = text.lower()
-    if lower.startswith("/help") or lower.startswith("/start"):
-        telegram.send_text(HELP)
-        return
-    if lower.startswith("/status"):
-        telegram.send_text(status_text(cfg, store))
-        return
-    if lower.startswith("/pause"):
-        arg = text.split(maxsplit=1)[1] if len(text.split(maxsplit=1)) > 1 else ""
-        telegram.send_text(pause(store, _parse_duration(arg)))
-        return
-    if lower.startswith("/resume"):
-        telegram.send_text(resume(store))
-        return
-    if lower.startswith("/reset"):
-        telegram.send_text(clear_overrides(cfg, store))
-        return
-    if lower.startswith("/"):
-        telegram.send_text(HELP)
-        return
-
-    llm = llm or LLMClient(cfg)
-    if not llm.enabled:
-        telegram.send_text(
-            "I can only do plain-English requests with an ANTHROPIC_API_KEY set."
-            " The slash commands still work:\n\n" + HELP
-        )
-        return
-
-    context = (
-        f"paused={is_paused(store)}; searches={len(cfg.searches)};"
-        f" filters: max_price_pcm={cfg.filters.max_price_pcm},"
-        f" min_price_pcm={cfg.filters.min_price_pcm},"
-        f" min_beds={cfg.filters.min_beds}, max_beds={cfg.filters.max_beds};"
-        f" poll_minutes={cfg.schedule.poll_minutes}"
-    )
-    cmd = llm.interpret_command(text, context)
-    if cmd is None:
-        telegram.send_text("I couldn't reach the model just now — try /status or /help.")
-        return
-
-    action = cmd.get("command")
-    if action == "set_filter" and cmd.get("field") and cmd.get("value") is not None:
-        reply = set_override(cfg, store, cmd["field"], int(cmd["value"]))
-    elif action == "clear_overrides":
-        reply = clear_overrides(cfg, store)
-    elif action == "pause":
-        reply = pause(store, float(cmd.get("hours") or 24))
-    elif action == "resume":
-        reply = resume(store)
-    elif action == "status":
+    reply: str
+    if lower.startswith(("/help", "/start")):
+        reply = HELP
+    elif lower.startswith("/status"):
+        apply_overrides(cfg, store)
         reply = status_text(cfg, store)
-    elif action == "query_listings":
-        reply = best_listings_text(
-            store,
-            count=int(cmd.get("count") or 5),
-            min_score=int(cmd["min_score"]) if cmd.get("min_score") is not None else None,
-        )
-    elif action == "add_profile_note" and cmd.get("note"):
-        reply = add_profile_note(cfg, cmd["note"])
-    elif action == "reply" and cmd.get("text"):
-        reply = html.escape(str(cmd["text"])[:1500])
+    elif lower.startswith("/pause"):
+        parts = text.split(maxsplit=1)
+        reply = pause(store, _parse_duration(parts[1] if len(parts) > 1 else ""))
+    elif lower.startswith("/resume"):
+        reply = resume(store)
+    elif lower.startswith("/reset"):
+        reply = clear_overrides(cfg, store)
+    elif lower.startswith("/"):
+        reply = HELP
     else:
-        reply = "I didn't quite get that. " + HELP
-    telegram.send_text(reply)
+        llm = llm or LLMClient(cfg)
+        if not llm.enabled:
+            reply = (
+                "I can only do plain-English requests with an ANTHROPIC_API_KEY set."
+                " The slash commands still work:\n\n" + HELP
+            )
+        else:
+            # Sync from stored overrides first so the context tells the truth
+            # even before the first cycle of this process.
+            apply_overrides(cfg, store)
+            context = (
+                f"paused={is_paused(store)}; searches={len(cfg.searches)};"
+                f" filters: max_price_pcm={cfg.filters.max_price_pcm},"
+                f" min_price_pcm={cfg.filters.min_price_pcm},"
+                f" min_beds={cfg.filters.min_beds}, max_beds={cfg.filters.max_beds};"
+                f" poll_minutes={cfg.schedule.poll_minutes}"
+            )
+            cmd = llm.interpret_command(text, context)
+            if cmd is None:
+                reply = "I couldn't reach the model just now — try /status or /help."
+            else:
+                try:
+                    reply = _dispatch(cfg, store, cmd)
+                except (TypeError, ValueError, KeyError) as e:
+                    log.warning("Chat dispatch failed on %r: %s", cmd, e)
+                    reply = "I didn't quite get that. " + HELP
+    try:
+        telegram.send_text(reply)
+    except TelegramError as e:
+        # Side effects (overrides, pause, notes) are already committed; make
+        # the lost confirmation diagnosable instead of silent.
+        log.error("Chat reply delivery failed (action already applied): %s", e)
+        store.log("chat_reply_failed", None, {"text": text[:200]})
