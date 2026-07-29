@@ -287,3 +287,17 @@ def test_email_sourced_zoopla_listing_is_not_a_canary_warning(tmp_path):
     assert warnings == []  # no false "adapter may be missing results"
     assert ("alert", "zooplaish:42") in telegram.sent
     store.close()
+
+
+def test_card_level_rejection_skips_enrichment(tmp_path):
+    """Over-budget cards must not cost a detail-page fetch (OpenRent ignores
+    URL filter params, so most of its cards die at the pre-check)."""
+    cfg = make_cfg(tmp_path)  # max_price_pcm=2500
+    store = Store(cfg.db_path)
+    pipeline = Pipeline(cfg, store, session=None, telegram=StubTelegram())
+    adapter = StubAdapter([])
+    over_budget = card("50", price=5500)
+    pipeline._process_new(over_budget, adapter)
+    assert adapter.enriched == []  # no fetch spent
+    assert store.recent_listings(1)[0]["status"] == "filtered_out"
+    store.close()

@@ -116,6 +116,18 @@ class Pipeline:
 
     def _process_new(self, listing: Listing, adapter) -> None:
         self.store.log("discovered", listing.uid, {"via": "poll"})
+
+        # Pre-filter on card-level data before spending a detail-page fetch:
+        # enrichment only adds fields, so a rejection on what the card already
+        # shows (price, beds, let-agreed, an excluded keyword) is final. Some
+        # portals (OpenRent) ignore URL filter params entirely, so most cards
+        # can die here for free.
+        ok, reasons = hard_filter(listing, self.cfg.filters)
+        if not ok:
+            self.store.upsert_listing(listing, status="filtered_out")
+            self.store.log("filtered_out_precheck", listing.uid, "; ".join(reasons))
+            return
+
         try:
             adapter.enrich(listing, self.session)
         except ParseError as e:
