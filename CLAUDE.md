@@ -54,9 +54,9 @@ needed. Chat-ID gating happens upstream in approvals._authorized.
 
 ## Known caveats / next steps
 
-- **CI workflow not on GitHub**: `.github/workflows/ci.yml` exists locally but the gh
-  OAuth token lacks `workflow` scope; it was stripped from history to allow the push.
-  To add: `gh auth refresh -h github.com -s workflow`, then commit ci.yml and push.
+- CI is live and green on GitHub (workflow scope granted 2026-07-29). Ruff is pinned
+  (0.15.x, explicit E4/E7/E9/F/I selection) after a version-drift lint failure — keep the
+  pin and selection in sync if you upgrade ruff.
 - Zoopla email→enrich sometimes stays un-enriched (blocked) — cards then carry email-level
   data only; fine.
 - Agency email discovery needs FIRECRAWL_API_KEY or SERPAPI_API_KEY; without one, drafts
