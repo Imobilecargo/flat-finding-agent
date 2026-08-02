@@ -16,6 +16,7 @@ import time
 
 from .config import Config
 from .notify import Telegram, TelegramError
+from .notion import NotionSync
 from .sender import SendError, send_email, smtp_configured
 from .store import Store
 
@@ -81,6 +82,7 @@ def _handle_callback(cfg: Config, store: Store, telegram: Telegram, cq: dict) ->
         store.update_draft(draft["id"], status="skipped")
         store.set_status(draft["listing_uid"], "skipped")
         store.log("draft_skipped", draft["listing_uid"], {"draft_id": draft["id"]})
+        NotionSync(cfg).listing_closed(draft["listing_uid"])
         telegram.answer_callback(cq["id"], "Skipped.")
         _finalize_card(telegram, draft, "⏭ <b>Skipped</b>")
     elif action == "edit":
@@ -114,6 +116,7 @@ def _handle_send(cfg: Config, store: Store, telegram: Telegram, cq: dict, draft)
         store.update_draft(draft["id"], status="sent", sent_at=time.time())
         store.set_status(draft["listing_uid"], "sent")
         store.log("sent", draft["listing_uid"], {"draft_id": draft["id"], "to": draft["to_email"]})
+        NotionSync(cfg).listing_outreach_sent(draft["listing_uid"], draft["to_email"])
         telegram.answer_callback(cq["id"], "Sent ✅")
         _finalize_card(telegram, draft, f"✅ <b>Sent</b> to {html.escape(draft['to_email'])}")
     else:
@@ -141,6 +144,7 @@ def _handle_send(cfg: Config, store: Store, telegram: Telegram, cq: dict, draft)
         store.update_draft(draft["id"], status="manual")
         store.set_status(draft["listing_uid"], "sent")
         store.log("manual_send", draft["listing_uid"], {"draft_id": draft["id"]})
+        NotionSync(cfg).listing_outreach_sent(draft["listing_uid"], draft["to_email"])
         telegram.answer_callback(cq["id"], "Copy-paste ready.")
         _finalize_card(telegram, draft, "📋 <b>Approved</b> (manual send)")
 

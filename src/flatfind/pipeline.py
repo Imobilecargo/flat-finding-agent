@@ -14,6 +14,7 @@ from .llm import LLMClient
 from .models import Listing
 from .noise import RoadNoise
 from .notify import Telegram, TelegramError
+from .notion import NotionSync
 from .portals.base import ParseError, adapter_for_url
 from .store import Store
 
@@ -38,6 +39,7 @@ class Pipeline:
         self.llm = LLMClient(cfg)
         self.commute = CommuteChecker(cfg)
         self.noise = RoadNoise(cfg)
+        self.notion = NotionSync(cfg)
         self.discovery = EmailDiscovery(cfg, store, session)
 
     # -- cycle ------------------------------------------------------------
@@ -195,6 +197,7 @@ class Pipeline:
                 return
         self.store.upsert_listing(listing, status="notified")
         self.store.log("notified", listing.uid)
+        self.notion.listing_new(listing)
         if self._should_draft(listing):
             self._draft_outreach(listing)
 

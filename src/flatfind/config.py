@@ -101,6 +101,8 @@ class Secrets:
     tfl_app_key: str | None = None
     firecrawl_api_key: str | None = None
     serpapi_api_key: str | None = None
+    notion_api_key: str | None = None
+    notion_database_id: str | None = None
 
 
 @dataclass
@@ -199,6 +201,8 @@ def load_config(home: Path | None = None) -> Config:
         tfl_app_key=env("TFL_APP_KEY"),
         firecrawl_api_key=env("FIRECRAWL_API_KEY"),
         serpapi_api_key=env("SERPAPI_API_KEY"),
+        notion_api_key=env("NOTION_API_KEY"),
+        notion_database_id=env("NOTION_DATABASE_ID"),
     )
 
     cfg = Config(

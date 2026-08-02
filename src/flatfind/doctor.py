@@ -89,6 +89,11 @@ def run_doctor() -> int:
     _check("Agency-email discovery", disco.enabled or None,
            "" if disco.enabled else "no search key — drafts use portal deep-links")
 
+    from .notion import NotionSync
+    notion = NotionSync(cfg)
+    _check("Notion pipeline sync", notion.enabled or None,
+           "" if notion.enabled else "not set — no NOTION_API_KEY/NOTION_DATABASE_ID")
+
     click.echo("\nPortal reachability (one polite request each):")
     session = PoliteSession(artifacts_dir=cfg.artifacts_dir)
     tested: set[str] = set()
