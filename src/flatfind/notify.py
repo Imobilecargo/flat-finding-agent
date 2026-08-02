@@ -147,6 +147,9 @@ def format_listing_caption(listing: Listing) -> str:
     if facts:
         lines.append(" · ".join(facts))
 
+    if listing.nearest_road and listing.nearest_road.get("distance_m", 9999) < 150:
+        r = listing.nearest_road
+        lines.append(f"🔊 {e(r['name'])} ({e(r['label'])}) {r['distance_m']}m away")
     if listing.commute_minutes:
         lines.append(
             "🚇 " + " · ".join(f"{e(k)}: {v} min" for k, v in listing.commute_minutes.items())

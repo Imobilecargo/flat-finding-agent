@@ -36,6 +36,13 @@ commute:
   tfl_precision: true   # exact TfL journey time on matches (needs TFL_APP_KEY)
 
 # LLM scoring and drafting (needs ANTHROPIC_API_KEY in .env).
+# Main-road noise proxy (OpenStreetMap via Overpass — free, no key needed).
+# Rejects listings within hard_cutoff_m of an A-road and tells the scorer how
+# far every flat sits from its nearest main road. Set enabled: false to skip.
+noise:
+  enabled: true
+  # hard_cutoff_m: 30
+
 llm:
   filter_model: claude-haiku-4-5   # scores every surviving listing (cheap)
   draft_model: claude-sonnet-5     # drafts enquiries for strong matches only

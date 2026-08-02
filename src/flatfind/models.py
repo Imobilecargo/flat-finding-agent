@@ -47,6 +47,7 @@ class Listing:
 
     # Filled by the pipeline
     commute_minutes: dict[str, int] = field(default_factory=dict)
+    nearest_road: dict | None = None  # {name, class, label, distance_m} from noise.py
     score: int | None = None
     score_reasons: str | None = None
 

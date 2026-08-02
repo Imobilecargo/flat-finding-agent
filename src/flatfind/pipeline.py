@@ -12,6 +12,7 @@ from .filters import hard_filter
 from .http import PoliteSession
 from .llm import LLMClient
 from .models import Listing
+from .noise import RoadNoise
 from .notify import Telegram, TelegramError
 from .portals.base import ParseError, adapter_for_url
 from .store import Store
@@ -36,6 +37,7 @@ class Pipeline:
         self.telegram = telegram
         self.llm = LLMClient(cfg)
         self.commute = CommuteChecker(cfg)
+        self.noise = RoadNoise(cfg)
         self.discovery = EmailDiscovery(cfg, store, session)
 
     # -- cycle ------------------------------------------------------------
@@ -126,6 +128,18 @@ class Pipeline:
         if not ok:
             self.store.upsert_listing(listing, status="filtered_out")
             self.store.log("filtered_out_precheck", listing.uid, "; ".join(reasons))
+            return
+
+        # Main-road noise check — card coordinates suffice, so listings that
+        # sit ON an A-road die before costing a detail fetch.
+        try:
+            self.noise.annotate(listing)
+        except Exception as e:  # noqa: BLE001 — annotation must never kill a listing
+            log.warning("Road-noise annotation failed for %s: %s", listing.uid, e)
+        close, why = self.noise.too_close(listing)
+        if close:
+            self.store.upsert_listing(listing, status="filtered_out")
+            self.store.log("filtered_out_noise", listing.uid, why)
             return
 
         try:

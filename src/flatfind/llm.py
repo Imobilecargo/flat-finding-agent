@@ -171,6 +171,12 @@ def _listing_block(listing: Listing) -> str:
     if listing.commute_minutes:
         commutes = ", ".join(f"{k}: {v} min" for k, v in listing.commute_minutes.items())
         parts.append(f"Commute: {commutes}")
+    if listing.nearest_road:
+        r = listing.nearest_road
+        parts.append(
+            f"Nearest main road: {r['name']} ({r['label']}), {r['distance_m']}m away"
+            " — judge street noise from this, not just the description"
+        )
     if listing.stations:
         stations = "; ".join(
             f"{s['name']} ({s['miles']} mi)" for s in listing.stations[:3] if s.get("name")

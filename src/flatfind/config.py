@@ -71,6 +71,14 @@ class Outreach:
 
 
 @dataclass
+class Noise:
+    """Main-road proximity via OSM — free noise proxy, on by default."""
+
+    enabled: bool = True
+    hard_cutoff_m: int | None = None  # e.g. 30: reject listings <30m from an A-road
+
+
+@dataclass
 class Schedule:
     poll_minutes: int = 10
 
@@ -106,6 +114,7 @@ class Config:
     schedule: Schedule
     secrets: Secrets
     profile_md: str = ""
+    noise: Noise = field(default_factory=Noise)
 
     @property
     def db_path(self) -> Path:
@@ -200,6 +209,7 @@ def load_config(home: Path | None = None) -> Config:
         llm=_build(LLM, raw.get("llm") or {}, "llm"),
         outreach=_build(Outreach, raw.get("outreach") or {}, "outreach"),
         schedule=_build(Schedule, raw.get("schedule") or {}, "schedule"),
+        noise=_build(Noise, raw.get("noise") or {}, "noise"),
         secrets=secrets,
         profile_md=profile_md,
     )
